@@ -1,32 +1,41 @@
-import {createHash,createHmac,timingSafeEqual} from "node:crypto";
+import {createPrivateKey,createPublicKey,randomBytes,sign,verify,timingSafeEqual} from "node:crypto";
 import {SubmissionError,validateSubmission,responseRecord,exportCSV} from "./model.mjs";
 import {buildDashboard} from "./stats.mjs";
 
-const digest=s=>createHash("sha256").update(s).digest();
-const PRIVATE={"Cache-Control":"private, no-store","Vary":"Authorization","X-Content-Type-Options":"nosniff"};
-export function isAdmin(request,password){
-  if(typeof password!=="string"||password.length<24)return false;
+const PRIVATE={"Cache-Control":"private, no-store","Vary":"Authorization, Cookie","X-Content-Type-Options":"nosniff"};
+function privateKeyFor(request,publicKey){
   const auth=request.headers.get("authorization")||"";
   if(auth.startsWith("Basic ")&&auth.length<=2048){
     const value=Buffer.from(auth.slice(6),"base64").toString("utf8"),colon=value.indexOf(":");
-    const matched=timingSafeEqual(digest(value.slice(colon+1)),digest(password));
-    if(colon>=0&&value.slice(0,colon)==="admin"&&matched)return true;
+    const credential=value.slice(colon+1);
+    if(colon<0||value.slice(0,colon)!=="admin"||!/^[A-Za-z0-9_-]{43}$/.test(credential))return null;
+    const seed=Buffer.from(credential,"base64url");if(seed.length!==32)return null;
+    const key=createPrivateKey({key:Buffer.concat([Buffer.from("302e020100300506032b657004220420","hex"),seed]),format:"der",type:"pkcs8"});
+    const derived=createPublicKey(key).export({format:"der",type:"spki"}),expected=Buffer.from(publicKey,"base64");
+    if(derived.length===expected.length&&timingSafeEqual(derived,expected))return key;
   }
-  const token=(request.headers.get("cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("survey_admin="))?.slice(13);
-  if(!token||token.length>150)return false;
-  const [expires,signature]=token.split(".");
-  if(!/^\d+$/.test(expires)||Number(expires)<=Math.floor(Date.now()/1000)||!signature)return false;
-  const expected=createHmac("sha256",password).update(expires).digest("base64url");
-  return timingSafeEqual(digest(signature),digest(expected));
+  return null;
 }
-export function createAdminHandler({password,html}){
+const sessionMessage=(request,payload)=>Buffer.from("bili-survey-admin:"+new URL(request.url).hostname+":"+payload);
+export function isAdmin(request,publicKey){
+  if(!publicKey)return false;
+  if(privateKeyFor(request,publicKey))return true;
+  const token=(request.headers.get("cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("survey_admin="))?.slice(13);
+  if(!token||token.length>256)return false;
+  const [expires,nonce,signature]=token.split(".");
+  if(!/^\d+$/.test(expires)||Number(expires)<=Math.floor(Date.now()/1000)||!/^[A-Za-z0-9_-]{16}$/.test(nonce||"")||!/^[A-Za-z0-9_-]{86}$/.test(signature||""))return false;
+  try{return verify(null,sessionMessage(request,expires+"."+nonce),createPublicKey({key:Buffer.from(publicKey,"base64"),format:"der",type:"spki"}),Buffer.from(signature,"base64url"));}catch{return false;}
+}
+export function createAdminHandler({publicKey,html}){
   return async request=>{
-    if(!password||password.length<24)return Response.json({error:"后台尚未配置，请联系问卷发起人。"},{status:503,headers:PRIVATE});
-    if(!isAdmin(request,password))return new Response("请使用问卷管理员账号登录。",{status:401,headers:{...PRIVATE,"Content-Type":"text/plain; charset=utf-8","WWW-Authenticate":'Basic realm="Bili Survey Admin", charset="UTF-8"'}});
+    if(!publicKey)return Response.json({error:"后台尚未配置，请联系问卷发起人。"},{status:503,headers:PRIVATE});
+    if(!isAdmin(request,publicKey))return new Response("请使用问卷管理员账号登录。",{status:401,headers:{...PRIVATE,"Content-Type":"text/plain; charset=utf-8","WWW-Authenticate":'Basic realm="Bili Survey Admin", charset="UTF-8"'}});
     if(!["GET","HEAD"].includes(request.method))return new Response(null,{status:405,headers:{...PRIVATE,Allow:"GET, HEAD"}});
-    const expires=String(Math.floor(Date.now()/1000)+28800),signature=createHmac("sha256",password).update(expires).digest("base64url");
+    const privateKey=privateKeyFor(request,publicKey);
+    const payload=String(Math.floor(Date.now()/1000)+28800)+"."+randomBytes(12).toString("base64url");
+    const token=privateKey?payload+"."+sign(null,sessionMessage(request,payload),privateKey).toString("base64url"):null;
     const secure=new URL(request.url).protocol==="https:"?"; Secure":"";
-    return new Response(request.method==="HEAD"?null:html,{headers:{...PRIVATE,"Content-Type":"text/html; charset=utf-8","X-Robots-Tag":"noindex, nofollow","Set-Cookie":`survey_admin=${expires}.${signature}; Path=/; HttpOnly; SameSite=Lax; Max-Age=28800${secure}`}});
+    return new Response(request.method==="HEAD"?null:html,{headers:{...PRIVATE,"Content-Type":"text/html; charset=utf-8","X-Robots-Tag":"noindex, nofollow",...(token?{"Set-Cookie":`survey_admin=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=28800${secure}`}:{})}});
   };
 }
 export async function loadRows(store){
@@ -40,7 +49,7 @@ export async function loadRows(store){
   }
   return rows;
 }
-export function createApiHandler({getStore,password,now=()=>new Date(),logger=console}){
+export function createApiHandler({getStore,publicKey,now=()=>new Date(),logger=console}){
   const json=(body,status=200,headers={})=>Response.json(body,{status,headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff",...headers}});
   return async request=>{
     const url=new URL(request.url),path=url.pathname;
@@ -65,7 +74,7 @@ export function createApiHandler({getStore,password,now=()=>new Date(),logger=co
         return json({ok:true,id:s.id},201);
       }
       if(path.startsWith("/api/admin/")){
-        if(!isAdmin(request,password))return json({error:"请使用问卷管理员账号登录。"},403,PRIVATE);
+        if(!isAdmin(request,publicKey))return json({error:"请使用问卷管理员账号登录。"},403,PRIVATE);
         if(!["GET","HEAD"].includes(request.method))return json({error:"不支持此操作。"},405,{...PRIVATE,Allow:"GET, HEAD"});
         if(!["/api/admin/data","/api/admin/export"].includes(path))return json({error:"页面不存在。"},404,PRIVATE);
         const rows=await loadRows(getStore());

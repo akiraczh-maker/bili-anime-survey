@@ -1,9 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {createPrivateKey,createPublicKey} from "node:crypto";
 import {createApiHandler,createAdminHandler} from "../netlify/lib/handler.mjs";
 import {submitResponse} from "../src/submit-response.ts";
 
-const origin="https://test-survey.netlify.app",password="test-only-strong-admin-password-32";
+const origin="https://test-survey.netlify.app",password=Buffer.alloc(32,7).toString("base64url");
+const testKey=createPrivateKey({key:Buffer.concat([Buffer.from("302e020100300506032b657004220420","hex"),Buffer.from(password,"base64url")]),format:"der",type:"pkcs8"});
+const publicKey=createPublicKey(testKey).export({format:"der",type:"spki"}).toString("base64");
 const auth={Authorization:"Basic "+Buffer.from("admin:"+password).toString("base64")};
 const a={q1:"played",q2:"never",q3:"weekly1",q4:"explore",q4Other:"",q5:"home",q5Other:"",q6:"3",q7:Array(7).fill("none"),q8:"0",q9:"direct",q10:"4",q11:["filter"],q11Other:"",q12Page:"索引页",q12Goal:"找番",q12Block:"",additional:'=SUM(1,2)\n中文 & + = "补充"'};
 const first={version:"bili-anime-v2",id:"24b7ce33-54a2-412f-bdce-14ba94533131",answers:a};
@@ -15,7 +18,7 @@ function fixture(){
     async get(key,options){assert.equal(options.type,"json");assert.equal(options.consistency,"strong");return structuredClone(objects.get(key)??null);},
     async *list(options){assert.equal(options.prefix,"responses/");assert.equal(options.paginate,true);for(const key of objects.keys())yield {blobs:[{key}]};},
   };
-  return {objects,store,api:createApiHandler({password,getStore:()=>store,now:()=>new Date("2026-12-11T08:00:00Z")})};
+  return {objects,store,api:createApiHandler({publicKey,getStore:()=>store,now:()=>new Date("2026-12-11T08:00:00Z")})};
 }
 const request=(path,init={})=>new Request(origin+path,init);
 const submission=payload=>request("/api/responses",{method:"POST",headers:{Origin:origin},body:new URLSearchParams({payload:JSON.stringify(payload)})});
@@ -47,18 +50,18 @@ test("single, scale, multi-select and matrix statistics cover all twelve questio
 });
 test("new handler instances can read the same persisted response objects",async()=>{
   const {api,store}=fixture();await api(submission(first));
-  const reopened=createApiHandler({password,getStore:()=>store});
+  const reopened=createApiHandler({publicKey,getStore:()=>store});
   assert.equal((await (await reopened(request("/api/admin/data",{headers:auth}))).json()).total,1);
 });
 test("anonymous callers and incorrect passwords cannot read any statistics or CSV",async()=>{
   const {api}=fixture();
   for(const path of ["/api/admin/data","/api/admin/export"]){assert.equal((await api(request(path))).status,403);assert.equal((await api(request(path,{headers:{Authorization:"Basic "+Buffer.from("admin:wrong").toString("base64")}}))).status,403);}
-  const admin=createAdminHandler({password,html:"<html>private shell</html>"});
+  const admin=createAdminHandler({publicKey,html:"<html>private shell</html>"});
   const anonymous=await admin(request("/admin"));assert.equal(anonymous.status,401);assert.match(anonymous.headers.get("www-authenticate"),/Basic/);
   assert.equal((await createAdminHandler({html:"no password"})(request("/admin"))).status,503);
 });
 test("authenticated admin gets a signed HttpOnly cookie usable by the dashboard; forged cookies fail",async()=>{
-  const {api}=fixture(),admin=createAdminHandler({password,html:"<html>private shell</html>"});
+  const {api}=fixture(),admin=createAdminHandler({publicKey,html:"<html>private shell</html>"});
   const page=await admin(request("/admin",{headers:auth}));assert.equal(page.status,200);
   const setCookie=page.headers.get("set-cookie");assert.match(setCookie,/HttpOnly/);assert.match(setCookie,/Secure/);
   const cookie=setCookie.split(";")[0];assert.equal((await api(request("/api/admin/data",{headers:{Cookie:cookie}}))).status,200);
@@ -69,6 +72,19 @@ test("CSV preserves Chinese and line breaks and neutralizes spreadsheet formulas
   const bytes=Buffer.from(await r.arrayBuffer());assert.deepEqual([...bytes.subarray(0,3)],[239,187,191]);
   const text=bytes.toString("utf8");assert.match(text,/答卷编号/);assert.match(text,/'=SUM\(1,2\)/);assert.match(text,/中文 & \+ = ""补充""/);
 });
+test("public verifier and other valid-size private keys cannot authenticate",async()=>{
+  const {api}=fixture();
+  for(const candidate of [publicKey,Buffer.alloc(32,8).toString("base64url")]){
+    const r=await api(request("/api/admin/data",{headers:{Authorization:"Basic "+Buffer.from("admin:"+candidate).toString("base64")}}));assert.equal(r.status,403);
+  }
+});
+test("signed sessions reject payload tampering and replay on another hostname",async()=>{
+  const {api}=fixture(),admin=createAdminHandler({publicKey,html:"private"});
+  const page=await admin(request("/admin",{headers:auth})),cookie=page.headers.get("set-cookie").split(";")[0];
+  const tampered=cookie.replace(/survey_admin=(\d+)/,(_,n)=>"survey_admin="+(Number(n)+100));
+  assert.equal((await api(request("/api/admin/data",{headers:{Cookie:tampered}}))).status,403);
+  assert.equal((await api(new Request("https://another.netlify.app/api/admin/data",{headers:{Cookie:cookie}}))).status,403);
+});
 test("invalid, ineligible, oversized and foreign-origin submissions do not create response objects",async()=>{
   const {api,objects}=fixture();
   assert.equal((await api(submission({...first,answers:{...a,q6:""}}))).status,422);
@@ -78,6 +94,6 @@ test("invalid, ineligible, oversized and foreign-origin submissions do not creat
   assert.equal(objects.size,0);
 });
 test("storage failure never produces a false success receipt",async()=>{
-  const api=createApiHandler({password,getStore:()=>({setJSON:async()=>{throw new Error("storage unavailable")}}),logger:{error(){}}});
+  const api=createApiHandler({publicKey,getStore:()=>({setJSON:async()=>{throw new Error("storage unavailable")}}),logger:{error(){}}});
   const r=await api(submission(first));assert.equal(r.status,503);assert.equal((await r.json()).ok,undefined);
 });

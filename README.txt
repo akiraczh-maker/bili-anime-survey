@@ -2,7 +2,7 @@ B站番剧与国创体验问卷——Netlify版
 
 发布方式：GitHub源码仓库连接Netlify。Build command: npm run build；Publish directory: dist；Functions directory: netlify/functions。
 保留原12题、三部分分页、其他说明、问卷校验与原视觉设计。
-后台地址 /admin；用户名 admin。ADMIN_PASSWORD 必须作为仅Functions可用的服务端环境变量配置，至少24字符。不要将密码写入仓库或任何VITE_变量。
+后台地址 /admin；用户名 admin。管理员使用独立随机登录凭据，服务端仅持有Ed25519验证公钥；私密登录凭据不写入仓库、构建变量或前端。登录后签发绑定当前站点、8小时有效的HttpOnly安全会话。
 答卷以一份一个JSON对象保存到Netlify Blobs站点级存储，每个答卷UUID仅创建一次。重新部署不会清空正式答卷。
 后台逐题统计在读取时计算，没有共享计数器更新；支持答卷明细与CSV导出。
 正式部署使用bili-survey-responses-v2存储。预览部署按DEPLOY_ID隔离，验证数据不会进入正式答卷。
