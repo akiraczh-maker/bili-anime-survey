@@ -36,7 +36,8 @@ export function createAdminHandler({publicKey,html}){
     if(request.method==="GET"||request.method==="HEAD"){
       const check=url.searchParams.get("login")==="check";
       if(!isAdmin(request,publicKey))return page(loginPage(check?"cookies":undefined));
-      if(check)return new Response(null,{status:303,headers:{...PRIVATE,Location:"/admin"}});
+      // A redirect to /admin can retain ?login=check at the edge and loop.
+      // The cookie is already verified. End the navigation with the dashboard.
       return page(html);
     }
     if(request.method!=="POST")return new Response(null,{status:405,headers:{...PRIVATE,Allow:"GET, HEAD, POST"}});

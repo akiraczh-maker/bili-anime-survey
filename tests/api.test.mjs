@@ -75,11 +75,23 @@ test("form login accepts a pasted password line and verifies that the browser ac
   assert.equal(page.headers.get("location"),"/admin?login=check");
   const setCookie=page.headers.get("set-cookie");assert.match(setCookie,/HttpOnly/);assert.match(setCookie,/Secure/);
   const cookie=setCookie.split(";")[0];assert.equal((await api(request("/api/admin/data",{headers:{Cookie:cookie}}))).status,200);
-  const check=await adminPage(request("/admin?login=check",{headers:{Cookie:cookie}}));
-  assert.equal(check.status,303);assert.equal(check.headers.get("location"),"/admin");
+  const check=await adminPage(request(page.headers.get("location"),{headers:{Cookie:cookie}}));
+  assert.equal(check.status,200);assert.equal(check.headers.has("location"),false);
+  assert.match(await check.text(),/private dashboard/);
   assert.match(await (await adminPage(request("/admin/",{headers:{Cookie:cookie}}))).text(),/private dashboard/);
   assert.match(await (await adminPage(request("/admin?login=check"))).text(),/Cookie/);
   assert.equal((await api(request("/api/admin/data",{headers:{Cookie:"survey_admin=9999999999.forged"}}))).status,403);
+});
+test("an authenticated login check never redirects again, even if the edge keeps the query on refresh",async()=>{
+  for(const path of ["/admin?login=check","/admin/?login=check","/admin?login=check&login=check","/admin"]){
+    const page=await adminPage(request(path,{headers:auth}));
+    assert.equal(page.status,200);assert.equal(page.headers.has("location"),false);
+    assert.match(page.headers.get("cache-control"),/no-store/);
+    assert.match(await page.text(),/private dashboard/);
+    const denied=await adminPage(request(path,{headers:{Cookie:"survey_admin=invalid"}}));
+    assert.equal(denied.headers.has("location"),false);
+    assert.doesNotMatch(await denied.text(),/private dashboard/);
+  }
 });
 test("bad form input stays on the login page, without a browser challenge, session or echoed credentials",async()=>{
   for(const r of [await login("short"),await login(publicKey),await login(Buffer.alloc(32,8).toString("base64url")),

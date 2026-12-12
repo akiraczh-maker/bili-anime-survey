@@ -86,6 +86,12 @@ export default function AdminDashboard({displayName}:{displayName:string}) {
   }
   useEffect(()=>{
     void load(1);
+    // Clear the one-time login marker without another trip through the CDN.
+    const url=new URL(window.location.href);
+    if(url.searchParams.get("login")==="check"){
+      url.searchParams.delete("login");
+      window.history.replaceState(window.history.state,"",url.pathname+url.search+url.hash);
+    }
     const refreshOnReturn=(event:PageTransitionEvent)=>{if(event.persisted)window.location.reload();};
     window.addEventListener("pageshow",refreshOnReturn);
     return ()=>window.removeEventListener("pageshow",refreshOnReturn);
