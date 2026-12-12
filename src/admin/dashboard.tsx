@@ -74,16 +74,30 @@ export default function AdminDashboard({displayName}:{displayName:string}) {
     setBusy(true);setError("");
     try {
       const response=await fetch("/api/admin/data?page="+page,{cache:"no-store"});
+      if(response.status===403){
+        setData(null);
+        throw new Error("登录已失效，请重新登录。");
+      }
       const body=await response.json() as DashboardData & {error?:string};
       if(!response.ok || typeof body.total !== "number") throw new Error(body.error || "数据暂时无法读取，请稍后刷新。");
       setData(body);setUpdated(new Date().toISOString());
     }catch(e){setError(e instanceof Error ? e.message : "网络连接不稳定，请重试。");}
     finally{setBusy(false);}
   }
-  useEffect(()=>{void load(1);},[]);
+  useEffect(()=>{
+    void load(1);
+    const refreshOnReturn=(event:PageTransitionEvent)=>{if(event.persisted)window.location.reload();};
+    window.addEventListener("pageshow",refreshOnReturn);
+    return ()=>window.removeEventListener("pageshow",refreshOnReturn);
+  },[]);
   function showRecords(){setTab("records");window.scrollTo({top:0,behavior:"smooth"});}
   return <div className="admin-shell">
-    <header className="admin-header"><a href="/admin" className="admin-brand"><span>研</span>问卷数据后台</a><span className="admin-account">管理账号：{displayName}</span></header>
+    <header className="admin-header"><a href="/admin" className="admin-brand"><span>研</span>问卷数据后台</a>
+      <form action="/admin" method="post">
+        <span className="admin-account">{displayName}　</span>
+        <button className="admin-text-button" type="submit" name="action" value="logout">退出登录</button>
+      </form>
+    </header>
     <main className="admin-main">
       <div className="admin-title"><div><p className="eyebrow">B站番剧与国创使用体验调查</p><h1>查看每一份真实反馈</h1>
         <p>统计成功提交的完整答卷；未提交草稿与第1题筛除记录不计入。</p></div>
